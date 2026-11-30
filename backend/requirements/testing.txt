@@ -9,4 +9,4 @@ factory-boy==3.3.3
 freezegun==1.5.5
 Faker==40.63.0
 
-fakeredis==2.40.0
+fakeredis==2.41.0
