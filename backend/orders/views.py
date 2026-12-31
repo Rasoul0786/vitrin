@@ -68,30 +68,8 @@ class OrderViewSet(
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-        if coupon_code:
-            try:
-                coupon, discount = CouponService.validate_and_calculate(
-                    code=coupon_code,
-                    subtotal=order.subtotal,
-                    user=request.user,
-                )
-                order.discount_amount = discount
-                order.total_price = max(order.subtotal - discount, 0)
-                order.save(
-                    update_fields=[
-                        "discount_amount",
-                        "total_price",
-                        "datetime_updated",
-                    ]
-                )
-                CouponService.record_usage(
-                    coupon=coupon,
-                    user=request.user,
-                    order_code=order.order_code,
-                )
-            except DjangoValidationError:
-                pass
-
+        # Coupon validation, discount calculation, and usage recording
+        # are handled atomically inside create_order(..., coupon_code=coupon_code).
         cart.clear_items()
 
         out = OrderDetailSerializer(order, context={"request": request})
@@ -111,4 +89,4 @@ class OrderViewSet(
                 {"detail": e.messages},
                 status=status.HTTP_400_BAD_REQUEST,
             )
-        return Response(OrderDetailSerializer(order).data)
+        return Response(OrderDetailSerializer(order, context={"request": request}).data)
