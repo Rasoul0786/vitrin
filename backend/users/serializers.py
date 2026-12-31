@@ -1,4 +1,5 @@
 from django.contrib.auth.password_validation import validate_password
+from django.db import transaction
 
 from rest_framework import serializers
 
@@ -61,20 +62,24 @@ class SignupSerializer(serializers.Serializer):
                 {"password_confirm": "رمزهای عبور یکسان نیستند."}
             )
 
-        validate_password(attrs["password"])
+        candidate = CustomUser(
+            username=attrs.get("username", ""),
+            email=attrs.get("email", ""),
+        )
+        validate_password(attrs["password"], user=candidate)
 
         return attrs
 
     def create(self, validated_data):
         validated_data.pop("password_confirm")
 
-        user = CustomUser.objects.create_user(
-            username=validated_data["username"],
-            email=validated_data["email"],
-            password=validated_data["password"],
-        )
-
-        Profile.objects.create(user=user)
+        with transaction.atomic():
+            user = CustomUser.objects.create_user(
+                username=validated_data["username"],
+                email=validated_data["email"],
+                password=validated_data["password"],
+            )
+            Profile.objects.create(user=user)
 
         return user
 
@@ -179,34 +184,36 @@ class AddressSerializer(serializers.ModelSerializer):
     def create(self, validated_data):
         user = self.context["request"].user
 
-        if validated_data.get("is_default"):
-            Address.objects.filter(
+        with transaction.atomic():
+            if validated_data.get("is_default"):
+                Address.objects.filter(
+                    user=user,
+                    is_default=True,
+                ).update(is_default=False)
+
+            if not Address.objects.filter(user=user).exists():
+                validated_data["is_default"] = True
+
+            return Address.objects.create(
                 user=user,
-                is_default=True,
-            ).update(is_default=False)
-
-        if not Address.objects.filter(user=user).exists():
-            validated_data["is_default"] = True
-
-        return Address.objects.create(
-            user=user,
-            **validated_data,
-        )
+                **validated_data,
+            )
 
     def update(
         self,
         instance,
         validated_data,
     ):
-        if validated_data.get("is_default"):
-            Address.objects.filter(
-                user=instance.user,
-                is_default=True,
-            ).exclude(
-                pk=instance.pk
-            ).update(is_default=False)
+        with transaction.atomic():
+            if validated_data.get("is_default"):
+                Address.objects.filter(
+                    user=instance.user,
+                    is_default=True,
+                ).exclude(
+                    pk=instance.pk
+                ).update(is_default=False)
 
-        return super().update(
-            instance,
-            validated_data,
-        )
+            return super().update(
+                instance,
+                validated_data,
+            )

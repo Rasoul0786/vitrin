@@ -43,7 +43,8 @@ class CartErrorSerializer(serializers.Serializer):
     detail = serializers.CharField()
 
 
-def _build_cart_response(cart: CartService):
+def _build_cart_response(cart: CartService, request=None):
+    req = request if request is not None else getattr(cart, "request", None)
     raw_items = cart.get_raw_items()
     if not raw_items:
         return {
@@ -56,7 +57,7 @@ def _build_cart_response(cart: CartService):
 
     variants = ProductVariant.objects.filter(
         id__in=list(raw_items.keys())
-    ).select_related("product", "color", "size")
+    ).select_related("product", "color", "size").prefetch_related("product__images")
     variant_map = {v.id: v for v in variants}
 
     items = []
@@ -255,7 +256,7 @@ class CartViewSet(viewsets.ViewSet):
 
         variants = ProductVariant.objects.filter(
             id__in=list(raw_items.keys())
-        ).select_related("product")
+        ).select_related("product").prefetch_related("product__images")
         subtotal = sum(int(v.product.final_price) * raw_items[v.id] for v in variants)
 
         try:
@@ -263,8 +264,9 @@ class CartViewSet(viewsets.ViewSet):
                 code=code, subtotal=subtotal, user=cart.user
             )
         except DjangoValidationError as e:
+            msg = " ".join(e.messages) if e.messages else str(e)
             return Response(
-                {"detail": e.messages},
+                {"detail": msg},
                 status=status.HTTP_400_BAD_REQUEST,
             )
 

@@ -77,11 +77,17 @@ class ProductViewSet(viewsets.ModelViewSet):
         if self.action == "list":
             return base.prefetch_related("images")
 
+        from django.db.models import Prefetch
+
+        comments_qs = models.Comment.objects.order_by("-datetime_created")
+        if not (self.request.user.is_authenticated and self.request.user.is_staff):
+            comments_qs = comments_qs.filter(is_published=True)
+
         return base.prefetch_related(
             "images",
             "variants__color",
             "variants__size",
-            "comments",
+            Prefetch("comments", queryset=comments_qs),
         )
 
     def filter_queryset(self, queryset):
@@ -140,12 +146,16 @@ class ProductViewSet(viewsets.ModelViewSet):
         serializer.save(product=product)
         return Response(serializer.data, status=status.HTTP_201_CREATED)
 
+    def get_throttles(self):
+        if self.action == "comments" and self.request.method == "POST":
+            return [CommentCreateThrottle()]
+        return super().get_throttles()
+
     @action(
         detail=True,
         methods=["get", "post"],
         url_path="comments",
         permission_classes=[AllowAny],
-        throttle_classes=[CommentCreateThrottle],
         pagination_class=CommentPagination,
     )
     def comments(self, request, slug=None):
@@ -221,6 +231,8 @@ class CommentViewSet(viewsets.ModelViewSet):
 
 class WishlistViewSet(viewsets.ViewSet):
     permission_classes = [AllowAny]
+    lookup_field = "product_id"
+    lookup_url_kwarg = "product_id"
 
     def _service(self, request) -> WishlistService:
         return WishlistService(request)
@@ -282,8 +294,15 @@ class WishlistViewSet(viewsets.ViewSet):
         return response
 
     def destroy(self, request, product_id=None):
+        try:
+            pid = int(product_id)
+        except (TypeError, ValueError):
+            return Response(
+                {"detail": "شناسه محصول نامعتبر است."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
         service = self._service(request)
-        removed = service.remove(int(product_id))
+        removed = service.remove(pid)
 
         if removed:
             response = Response(status=status.HTTP_204_NO_CONTENT)

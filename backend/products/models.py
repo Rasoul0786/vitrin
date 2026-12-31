@@ -146,8 +146,9 @@ class Product(models.Model):
 
     @property
     def main_image(self):
-        if "images" in self._prefetched_objects_cache:
-            images = self._prefetched_objects_cache["images"]
+        prefetched = getattr(self, "_prefetched_objects_cache", {})
+        if "images" in prefetched:
+            images = prefetched["images"]
             return images[0].image if images else None
 
         first_image = self.images.order_by("datetime_created", "id").first()

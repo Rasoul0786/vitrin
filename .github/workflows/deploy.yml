@@ -1,9 +1,25 @@
 name: Deploy
 
 on:
-  push:
+  workflow_run:
+    workflows: ["CI"]
+    types: [completed]
     branches: [main]
+  push:
     tags: ["v*.*.*"]
+  workflow_dispatch:
+    inputs:
+      skip_ssh_deploy:
+        description: "Only build & push Docker images (skip SSH deploy)"
+        type: boolean
+        required: false
+        default: false
+
+env:
+  REGISTRY: ghcr.io
+  BACKEND_IMAGE: ghcr.io/${{ github.repository }}/backend
+  FRONTEND_IMAGE: ghcr.io/${{ github.repository }}/frontend
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
 
 concurrency:
   group: deploy-production
@@ -14,138 +30,125 @@ permissions:
   packages: write
 
 jobs:
-  # ===========================================================================
-  # Build and Push both images
-  # ===========================================================================
-
   build-and-push:
     name: Build & Push Docker Images
     runs-on: ubuntu-latest
-
+    # Only build on main after CI succeeds, on release tags, or on manual dispatch
+    if: >-
+      (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success') ||
+      startsWith(github.ref, 'refs/tags/v') ||
+      github.event_name == 'workflow_dispatch'
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_sha || github.sha }}
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
 
-      # -----------------------------------------------------------------------
-      # GHCR Login
-      # -----------------------------------------------------------------------
-
-      - name: Login to GHCR
+      - name: Log in to GHCR
         uses: docker/login-action@v3
         with:
-          registry: ghcr.io
+          registry: ${{ env.REGISTRY }}
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      # -----------------------------------------------------------------------
-      # Backend metadata
-      # -----------------------------------------------------------------------
-
-      - name: Extract Backend metadata
-        id: backend_meta
+      - name: Extract backend metadata
+        id: meta-backend
         uses: docker/metadata-action@v5
         with:
-          images: ghcr.io/${{ github.repository }}/backend
+          images: ${{ env.BACKEND_IMAGE }}
           tags: |
-            type=ref,event=branch
-            type=semver,pattern={{version}}
-            type=semver,pattern={{major}}.{{minor}}
+            type=raw,value=latest,enable=${{ github.ref == 'refs/heads/main' || github.event_name == 'workflow_run' }}
             type=sha,prefix=sha-
-            type=raw,value=latest,enable={{is_default_branch}}
+            type=semver,pattern={{version}}
 
-      # -----------------------------------------------------------------------
-      # Build Backend
-      # -----------------------------------------------------------------------
-
-      - name: Build and Push Backend
+      - name: Build and push backend image
         uses: docker/build-push-action@v6
         with:
           context: ./backend
           file: ./backend/Dockerfile
           push: true
-          tags: ${{ steps.backend_meta.outputs.tags }}
-          labels: ${{ steps.backend_meta.outputs.labels }}
-          cache-from: type=gha,scope=backend
-          cache-to: type=gha,mode=max,scope=backend
+          tags: ${{ steps.meta-backend.outputs.tags }}
+          labels: ${{ steps.meta-backend.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
 
-      # -----------------------------------------------------------------------
-      # Frontend metadata
-      # -----------------------------------------------------------------------
-
-      - name: Extract Frontend metadata
-        id: frontend_meta
+      - name: Extract frontend metadata
+        id: meta-frontend
         uses: docker/metadata-action@v5
         with:
-          images: ghcr.io/${{ github.repository }}/frontend
+          images: ${{ env.FRONTEND_IMAGE }}
           tags: |
-            type=ref,event=branch
-            type=semver,pattern={{version}}
-            type=semver,pattern={{major}}.{{minor}}
+            type=raw,value=latest,enable=${{ github.ref == 'refs/heads/main' || github.event_name == 'workflow_run' }}
             type=sha,prefix=sha-
-            type=raw,value=latest,enable={{is_default_branch}}
+            type=semver,pattern={{version}}
 
-      # -----------------------------------------------------------------------
-      # Build Frontend + Nginx
-      # -----------------------------------------------------------------------
-
-      - name: Build and Push Frontend
+      - name: Build and push frontend/nginx image
         uses: docker/build-push-action@v6
         with:
           context: .
           file: ./nginx/Dockerfile
           push: true
-          tags: ${{ steps.frontend_meta.outputs.tags }}
-          labels: ${{ steps.frontend_meta.outputs.labels }}
-          cache-from: type=gha,scope=frontend
-          cache-to: type=gha,mode=max,scope=frontend
-
-  # ===========================================================================
-  # Deploy to VPS
-  # ===========================================================================
+          tags: ${{ steps.meta-frontend.outputs.tags }}
+          labels: ${{ steps.meta-frontend.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
 
   deploy:
     name: Deploy to Server
-    runs-on: ubuntu-latest
     needs: [build-and-push]
-
-    if: github.ref == 'refs/heads/main'
-
+    runs-on: ubuntu-latest
+    if: >-
+      inputs.skip_ssh_deploy != true &&
+      (
+        (github.event_name == 'workflow_run' && github.event.workflow_run.head_branch == 'main') ||
+        github.event_name == 'workflow_dispatch'
+      )
     environment:
       name: production
-      url: https://vitrinsbz.ir
-
     steps:
+      - name: Validate required deploy secrets
+        env:
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+          DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}
+          DEPLOY_PATH: ${{ secrets.DEPLOY_PATH }}
+          GHCR_USERNAME: ${{ secrets.GHCR_USERNAME }}
+          GHCR_READ_TOKEN: ${{ secrets.GHCR_READ_TOKEN }}
+        run: |
+          missing=""
+          for var in DEPLOY_HOST DEPLOY_USER DEPLOY_KEY DEPLOY_PATH GHCR_USERNAME GHCR_READ_TOKEN; do
+            if [ -z "${!var}" ]; then
+              missing="$missing $var"
+            fi
+          done
+          if [ -n "$missing" ]; then
+            echo "::error::Missing required deployment secrets:$missing"
+            echo "Configure them under Settings -> Secrets and variables -> Actions (or production environment)."
+            echo "Tip: Run this workflow manually with skip_ssh_deploy=true if the VPS is offline."
+            exit 1
+          fi
+
       - name: Deploy via SSH
         uses: appleboy/ssh-action@v1
-
         env:
-          GHCR_USERNAME: ${{ github.repository_owner }}
+          GHCR_USERNAME: ${{ secrets.GHCR_USERNAME }}
           GHCR_READ_TOKEN: ${{ secrets.GHCR_READ_TOKEN }}
-
+          DEPLOY_PATH: ${{ secrets.DEPLOY_PATH }}
         with:
           host: ${{ secrets.DEPLOY_HOST }}
           username: ${{ secrets.DEPLOY_USER }}
-          key: ${{ secrets.DEPLOY_SSH_KEY }}
+          key: ${{ secrets.DEPLOY_KEY }}
           port: ${{ secrets.DEPLOY_PORT || 22 }}
-
-          envs: GHCR_USERNAME,GHCR_READ_TOKEN
-
+          envs: GHCR_USERNAME,GHCR_READ_TOKEN,DEPLOY_PATH
+          command_timeout: 5m
           script: |
             set -eu
-
-            cd "${{ secrets.DEPLOY_PATH }}"
-
+            cd "$DEPLOY_PATH"
             git pull --ff-only origin main
-
-            echo "$GHCR_READ_TOKEN" | docker login ghcr.io \
-              -u "$GHCR_USERNAME" \
-              --password-stdin
-
+            echo "$GHCR_READ_TOKEN" | docker login ghcr.io -u "$GHCR_USERNAME" --password-stdin
             docker compose --profile production pull web nginx
-
             docker compose --profile production up -d --no-build
-
             docker image prune -f

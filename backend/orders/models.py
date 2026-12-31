@@ -148,7 +148,7 @@ class OrderItem(models.Model):
                 self.color_name = self.variant.color.name
             if not self.size_name and self.variant.size:
                 self.size_name = self.variant.size.name
-            if not self.unit_price:
+            if self.unit_price is None:
                 self.unit_price = int(self.variant.product.final_price)
 
         self.line_total = self.unit_price * self.quantity

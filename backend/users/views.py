@@ -23,12 +23,12 @@ from .serializers import (
 # -----------------------------------------------------------------------------
 # Helpers
 # -----------------------------------------------------------------------------
-def user_payload(user):
+def user_payload(user, request=None):
     """ساخت پروفایل کاربر برای پاسخ API."""
     profile, _ = Profile.objects.get_or_create(user=user)
     return ProfileSerializer(
         profile,
-        context={"request": None},
+        context={"request": request},
     ).data
 
 
@@ -137,7 +137,7 @@ class LogoutView(APIView):
 
         # 2) blacklist کردن refresh token در صورت ارسال
         refresh_token = request.data.get("refresh")
-        if refresh_token:
+        if isinstance(refresh_token, str) and refresh_token.strip():
             try:
                 RefreshToken(refresh_token).blacklist()
             except TokenError:
